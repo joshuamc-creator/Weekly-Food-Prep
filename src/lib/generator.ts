@@ -1,109 +1,78 @@
-import {
-  DayOfWeek,
-  MealSlotType,
-  PlannedMealEntry,
-  Recipe,
-} from "../types/mealPlan";
-import { ACTIVE_EXCLUSIONS, isRecipeAllowed } from "./engine";
+import type {
+  DayMealPlan,
+  GoalType,
+  MealOption,
+  MealSlot,
+  NutritionTargets,
+  WeeklyMealPlan,
+} from "../types/mealPlan.ts";
 
-export const DAYS_OF_WEEK: DayOfWeek[] = [
-  "Sunday",
+const DAYS_OF_WEEK = [
   "Monday",
   "Tuesday",
   "Wednesday",
   "Thursday",
   "Friday",
   "Saturday",
-];
+  "Sunday",
+] as const;
 
-export const DAILY_SLOTS: MealSlotType[] = [
-  "breakfast",
-  "lunch",
-  "dinner",
-  "snack1",
-  "snack2",
-];
-
-export function generateWeeklyPlan(
-  catalog: Recipe[],
-  existingPlan: PlannedMealEntry[] = []
-): PlannedMealEntry[] {
-  const allowedRecipes = catalog.filter((r) =>
-    isRecipeAllowed(r, ACTIVE_EXCLUSIONS)
+export function calculateDailyTargets(
+  baseCalories: number,
+  goal: GoalType
+): NutritionTargets {
+  const multiplier = goal === "cut" ? 0.85 : goal === "bulk" ? 1.15 : 1;
+  const calories = Math.round(baseCalories * multiplier);
+  const proteinGrams = Math.round((calories * 0.3) / 4);
+  const fatGrams = Math.round((calories * 0.25) / 9);
+  const carbsGrams = Math.max(
+    0,
+    Math.round((calories - proteinGrams * 4 - fatGrams * 9) / 4)
   );
 
-  const existingByKey = new Map<string, PlannedMealEntry>();
-  for (const item of existingPlan) {
-    existingByKey.set(`${item.day}:${item.slot}`, item);
-  }
+  return {
+    calories,
+    proteinGrams,
+    carbsGrams,
+    fatGrams,
+  };
+}
 
-  const favoriteIds = new Set(
-    existingPlan.filter((p) => p.favorite).map((p) => p.recipeId)
-  );
+export function generateWeeklyMealPlan(
+  options: MealOption[],
+  baseCalories = 2200,
+  goal: GoalType = "maintenance"
+): WeeklyMealPlan {
+  const targets = calculateDailyTargets(baseCalories, goal);
+  const slots: MealSlot[] = ["breakfast", "lunch", "dinner", "snack"];
 
-  const batchMains = allowedRecipes.filter(
-    (r) =>
-      r.batchPrepFriendly &&
-      (r.slotTypes.includes("lunch") || r.slotTypes.includes("dinner"))
-  );
-  const batchBreakfasts = allowedRecipes.filter(
-    (r) => r.batchPrepFriendly && r.slotTypes.includes("breakfast")
-  );
+  const days: DayMealPlan[] = DAYS_OF_WEEK.map((day, dayIndex) => {
+    const meals: Partial<Record<MealSlot, MealOption>> = {};
+    let totalCalories = 0;
+    let totalProteinGrams = 0;
 
-  const primaryBatchMain =
-    batchMains.find((r) => favoriteIds.has(r.id)) ?? batchMains[0];
-  const secondaryBatchMain =
-    batchMains.find((r) => r.id !== primaryBatchMain?.id) ?? primaryBatchMain;
-  const primaryBatchBreakfast =
-    batchBreakfasts.find((r) => favoriteIds.has(r.id)) ?? batchBreakfasts[0];
-
-  const nextPlan: PlannedMealEntry[] = [];
-
-  DAYS_OF_WEEK.forEach((day, dayIndex) => {
-    DAILY_SLOTS.forEach((slot) => {
-      const key = `${day}:${slot}`;
-      const prev = existingByKey.get(key);
-
-      if (prev?.locked) {
-        nextPlan.push(prev);
-        return;
+    slots.forEach((slot, slotIndex) => {
+      const matching = options.filter((item) => item.slot === slot);
+      const pool = matching.length > 0 ? matching : options;
+      if (pool.length > 0) {
+        const picked = pool[(dayIndex + slotIndex) % pool.length];
+        meals[slot] = picked;
+        totalCalories += picked.calories;
+        totalProteinGrams += picked.proteinGrams;
       }
-
-      const candidates = allowedRecipes.filter((r) => r.slotTypes.includes(slot));
-      let chosen: Recipe | undefined;
-
-      if (
-        (slot === "lunch" || slot === "dinner") &&
-        primaryBatchMain &&
-        secondaryBatchMain
-      ) {
-        chosen = dayIndex < 3 ? primaryBatchMain : secondaryBatchMain;
-      } else if (
-        slot === "breakfast" &&
-        primaryBatchBreakfast &&
-        dayIndex % 2 === 0
-      ) {
-        chosen = primaryBatchBreakfast;
-      } else if (candidates.length > 0) {
-        const favCandidate = candidates.find((c) => favoriteIds.has(c.id));
-        chosen =
-          favCandidate && dayIndex === 0
-            ? favCandidate
-            : candidates[(dayIndex + slot.length) % candidates.length];
-      }
-
-      const fallback = chosen ?? allowedRecipes[0];
-
-      nextPlan.push({
-        day,
-        slot,
-        recipeId: fallback.id,
-        servingsConsumed: 1,
-        locked: false,
-        favorite: prev?.favorite ?? favoriteIds.has(fallback.id),
-      });
     });
+
+    return {
+      day,
+      meals,
+      totalCalories,
+      totalProteinGrams,
+    };
   });
 
-  return nextPlan;
+  return {
+    goal,
+    targets,
+    days,
+  };
 }
