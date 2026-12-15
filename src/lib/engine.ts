@@ -5,7 +5,7 @@ import {
   NutritionTotals,
   PlannedMealEntry,
   Recipe,
-} from "../types/mealPlan";
+} from "../types/mealPlan.ts";
 
 export const DAILY_PROTEIN_GOAL_G = 150;
 
